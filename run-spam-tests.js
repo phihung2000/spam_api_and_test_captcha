@@ -20,6 +20,18 @@ const parseHeadersFromEnv = () => {
   }
 };
 
+const parseObjectFromEnv = (envKey) => {
+  const raw = process.env[envKey] || "";
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return parsed;
+  } catch {
+    return {};
+  }
+};
+
 const cfg = {
   targetUrl: process.env.TARGET_URL,
   apiEndpoint: process.env.API_ENDPOINT,
@@ -39,6 +51,10 @@ const cfg = {
     .map((x) => Number(x.trim()))
     .filter((x) => Number.isFinite(x)),
   extraHeaders: parseHeadersFromEnv(),
+  payloadInputJson: parseObjectFromEnv("PAYLOAD_INPUT_JSON"),
+  phoneField: process.env.PHONE_FIELD || "phone",
+  tokenField: process.env.TOKEN_FIELD || "recaptchaToken",
+  labelField: process.env.LABEL_FIELD || "message",
 };
 
 const cli = new Set(process.argv.slice(2));
@@ -137,18 +153,25 @@ const evaluateBulkExpectation = (name, statuses, expectBlocked = true) => {
 };
 
 const buildPayload = ({ phone, token, label }) => {
-  if (cfg.apiMode === "resolve-phone") {
-    return {
-      phone,
-      recaptchaToken: token,
-    };
+  const payload = { ...cfg.payloadInputJson };
+
+  if (phone !== undefined) {
+    payload[cfg.phoneField] = phone;
   }
 
-  return {
-    phone,
-    message: label,
-    recaptchaToken: token,
-  };
+  // undefined = simulate missing token field.
+  if (token === undefined) {
+    delete payload[cfg.tokenField];
+  } else {
+    payload[cfg.tokenField] = token;
+  }
+
+  // Keep old behavior for non resolve-phone mode unless label field is preconfigured.
+  if (label !== undefined && (cfg.apiMode !== "resolve-phone" || cfg.labelField in payload)) {
+    payload[cfg.labelField] = label;
+  }
+
+  return payload;
 };
 
 const testNoToken = async () => {
