@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CAPTCHA Security Test UI</title>
+    <style>
+      html, body { height: 100%; margin: 0; }
+      body {
+        font-family: Arial, sans-serif;
+        padding: 24px;
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        min-height: 100vh;
+      }
+      h2, .note, .row, #status { margin: 0; }
+      .row { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+      button { padding: 8px 12px; cursor: pointer; }
+      #log {
+        white-space: pre-wrap;
+        background: #111;
+        color: #ddd;
+        border-radius: 8px;
+        padding: 12px;
+        overflow: auto;
+        flex: 1;
+        min-height: 0;
+      }
+      .note { color: #666; margin-bottom: 12px; }
+      #headers { display: flex; flex-direction: column; gap: 6px; width: 100%; max-width: 780px; }
+      .header-row { display: flex; gap: 8px; align-items: center; }
+      .header-row input { width: 260px; }
+      .header-row button { padding: 6px 10px; }
+    </style>
+  </head>
+  <body>
+    <h2>CAPTCHA Security Test UI</h2>
+    <p class="note">
+      UI nay dung de test kha nang <b>phong thu anti-spam</b> (khong phai bypass/hack captcha).
+    </p>
+    <div class="row">
+      <button data-mode="spam">Run API Spam Suite</button>
+      <button data-case="fake-token-suite">Fake CAPTCHA Token Suite</button>
+      <button data-case="replay-one-token">Replay 1 Real Token Many Times</button>
+      <button data-mode="browser">Run Browser Rapid Click</button>
+      <button data-mode="all">Run All Cases</button>
+      <button id="clear">Clear Log</button>
+    </div>
+    <div class="row">
+      <label>API Endpoint <input id="apiEndpoint" style="min-width: 360px" placeholder="http://localhost:3000/api/auth/resolve-phone" /></label>
+      <label>API Mode <input id="apiMode" style="width: 140px" placeholder="resolve-phone" /></label>
+      <label>Phone <input id="phone" style="width: 140px" placeholder="0901234567" /></label>
+      <label>Replay Count <input id="replayCount" style="width: 90px" value="20" /></label>
+    </div>
+    <div class="row">
+      <label>Real reCAPTCHA token (optional) <input id="validToken" style="min-width: 520px" placeholder="paste token here for replay tests" /></label>
+    </div>
+    <div class="row">
+      <label>Quick Auth Header Key <input id="quickHeaderKey" style="width: 200px" value="Authorization" /></label>
+      <label>Quick Auth Header Value <input id="quickHeaderValue" style="min-width: 420px" placeholder="Bearer xxxxx..." /></label>
+    </div>
+    <div class="row">
+      <div id="headers"></div>
+      <button id="addHeader" type="button">Add Header</button>
+    </div>
+    <div id="status">Idle</div>
+    <div id="log"></div>
+
+    <script>
+      const logEl = document.getElementById("log");
+      const statusEl = document.getElementById("status");
+      const apiEndpointEl = document.getElementById("apiEndpoint");
+      const apiModeEl = document.getElementById("apiMode");
+      const phoneEl = document.getElementById("phone");
+      const replayCountEl = document.getElementById("replayCount");
+      const validTokenEl = document.getElementById("validToken");
+      const quickHeaderKeyEl = document.getElementById("quickHeaderKey");
+      const quickHeaderValueEl = document.getElementById("quickHeaderValue");
+      const headersContainerEl = document.getElementById("headers");
+      let busy = false;
+
+      function append(text) {
+        logEl.textContent += text;
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+
+      function buildRunnerUrls() {
+        const sameOrigin = `${window.location.origin}/api/run-tests`;
+        const fallbacks = [
+          "http://127.0.0.1:8787/api/run-tests",
+          "http://localhost:8787/api/run-tests",
+        ];
+        return [...new Set([sameOrigin, ...fallbacks])];
+      }
+
+      async function postRunTests(payload) {
+        const urls = buildRunnerUrls();
+        let lastRes = null;
+        let lastErr = null;
+
+        for (const url of urls) {
+          try {
+            const res = await fetch(url, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload),
+            });
+
+            // If this host does not expose /api/run-tests, try next candidate.
+            if (res.status === 404) {
+              lastRes = res;
+              continue;
+            }
+
+            return { res, url };
+          } catch (e) {
+            lastErr = e;
+          }
+        }
+
+        if (lastErr) throw lastErr;
+        if (lastRes) return { res: lastRes, url: urls[0] };
+        throw new Error("Cannot connect to test runner server.");
+      }
+
+      async function run({ mode = "", testCase = "" }) {
+        if (busy) return;
+        busy = true;
+        statusEl.textContent = `Running ${testCase ? `case=${testCase}` : `mode=${mode}`}...`;
+        append(`\n\n=== START ${testCase ? `case=${testCase}` : `mode=${mode}`} ===\n`);
+        try {
+          const payload = {
+            mode,
+            case: testCase,
+            apiEndpoint: apiEndpointEl.value.trim(),
+            apiMode: apiModeEl.value.trim(),
+            phone: phoneEl.value.trim(),
+            replayCount: replayCountEl.value.trim(),
+            validToken: validTokenEl.value,
+            customHeaders: collectHeaders(),
+          };
+          const { res, url } = await postRunTests(payload);
+          append(`[runner] ${url}\n`);
+          if (!res.ok || !res.body) {
+            append(`\n[error] HTTP ${res.status}\n`);
+            return;
+          }
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            append(decoder.decode(value, { stream: true }));
+          }
+        } catch (e) {
+          append(`\n[error] ${e.message}\n`);
+        } finally {
+          statusEl.textContent = "Idle";
+          busy = false;
+        }
+      }
+
+      function createHeaderRow(key = "", value = "") {
+        const row = document.createElement("div");
+        row.className = "header-row";
+        row.innerHTML = `
+          <input data-hkey placeholder="Header key (e.g. X-Api-Key)" value="${escapeHtml(key)}" />
+          <input data-hvalue placeholder="Header value" value="${escapeHtml(value)}" />
+          <button type="button" data-remove>Remove</button>
+        `;
+        row.querySelector("[data-remove]").addEventListener("click", () => row.remove());
+        return row;
+      }
+
+      function escapeHtml(text) {
+        return String(text)
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+          .replaceAll('"', "&quot;");
+      }
+
+      function collectHeaders() {
+        const rows = [...headersContainerEl.querySelectorAll(".header-row")];
+        const out = [];
+
+        const quickKey = quickHeaderKeyEl.value.trim();
+        const quickValue = quickHeaderValueEl.value;
+        if (quickKey && quickValue) {
+          out.push({ key: quickKey, value: quickValue });
+        }
+
+        rows.forEach((row) => {
+          const key = row.querySelector("[data-hkey]").value.trim();
+          const value = row.querySelector("[data-hvalue]").value;
+          if (key) out.push({ key, value });
+        });
+        return out;
+      }
+
+      document.querySelectorAll("button[data-mode]").forEach((btn) => {
+        btn.addEventListener("click", () => run({ mode: btn.dataset.mode }));
+      });
+      document.querySelectorAll("button[data-case]").forEach((btn) => {
+        btn.addEventListener("click", () => run({ testCase: btn.dataset.case }));
+      });
+      document.getElementById("clear").addEventListener("click", () => {
+        logEl.textContent = "";
+      });
+      document.getElementById("addHeader").addEventListener("click", () => {
+        headersContainerEl.appendChild(createHeaderRow());
+      });
+      headersContainerEl.appendChild(createHeaderRow("X-Test-Source", "captcha-ui"));
+    </script>
+  </body>
+</html>
