@@ -49,6 +49,9 @@
       <button id="clear">Clear Log</button>
     </div>
     <div class="row">
+      <label>Runner Endpoint <input id="runnerEndpoint" style="min-width: 360px" placeholder="http://127.0.0.1:8787/api/run-tests" /></label>
+    </div>
+    <div class="row">
       <label>API Endpoint <input id="apiEndpoint" style="min-width: 360px" placeholder="http://localhost:3000/api/auth/resolve-phone" /></label>
       <label>API Mode <input id="apiMode" style="width: 140px" placeholder="resolve-phone" /></label>
       <label>Phone <input id="phone" style="width: 140px" placeholder="0901234567" /></label>
@@ -71,6 +74,7 @@
     <script>
       const logEl = document.getElementById("log");
       const statusEl = document.getElementById("status");
+      const runnerEndpointEl = document.getElementById("runnerEndpoint");
       const apiEndpointEl = document.getElementById("apiEndpoint");
       const apiModeEl = document.getElementById("apiMode");
       const phoneEl = document.getElementById("phone");
@@ -86,13 +90,28 @@
         logEl.scrollTop = logEl.scrollHeight;
       }
 
+      function normalizeRunnerUrl(raw) {
+        const text = String(raw || "").trim();
+        if (!text) return "";
+        try {
+          const asUrl = new URL(text);
+          if (!asUrl.pathname || asUrl.pathname === "/") {
+            asUrl.pathname = "/api/run-tests";
+          }
+          return asUrl.toString();
+        } catch {
+          return "";
+        }
+      }
+
       function buildRunnerUrls() {
+        const manualRunner = normalizeRunnerUrl(runnerEndpointEl.value);
         const sameOrigin = `${window.location.origin}/api/run-tests`;
         const fallbacks = [
           "http://127.0.0.1:8787/api/run-tests",
           "http://localhost:8787/api/run-tests",
         ];
-        return [...new Set([sameOrigin, ...fallbacks])];
+        return [...new Set([manualRunner, sameOrigin, ...fallbacks].filter(Boolean))];
       }
 
       async function postRunTests(payload) {
