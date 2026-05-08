@@ -6,7 +6,7 @@ const app = express();
 const PORT = Number(process.env.UI_PORT || 8787);
 const HOST = process.env.UI_HOST || "127.0.0.1";
 
-app.use(express.json({ limit: "32kb" }));
+app.use(express.json({ limit: "10mb" }));
 
 app.use((req, res, next) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -32,6 +32,12 @@ const pickNumber = (obj, key, fallback) => {
   const raw = obj?.[key];
   const n = Number(raw);
   return Number.isFinite(n) ? n : fallback;
+};
+
+const pickObject = (obj, key, fallback = {}) => {
+  const value = obj?.[key];
+  if (!value || typeof value !== "object" || Array.isArray(value)) return fallback;
+  return value;
 };
 
 const isSafeHttpUrl = (value) => {
@@ -71,6 +77,7 @@ app.post("/api/run-tests", (req, res) => {
   const validToken = pick(req.body, "validToken", "");
   const replayCount = pickNumber(req.body, "replayCount", 20);
   const extraHeaders = parseCustomHeaders(req.body?.customHeaders);
+  const payloadInput = pickObject(req.body, "payloadInput", {});
 
   if (apiEndpoint && !isSafeHttpUrl(apiEndpoint)) {
     res.status(400).send("Invalid apiEndpoint (must be http/https URL).");
@@ -96,6 +103,7 @@ app.post("/api/run-tests", (req, res) => {
       ...(phone ? { PHONE: phone } : {}),
       ...(validToken ? { VALID_RECAPTCHA_TOKEN: validToken } : {}),
       ...(Object.keys(extraHeaders).length ? { EXTRA_HEADERS_JSON: JSON.stringify(extraHeaders) } : {}),
+      ...(Object.keys(payloadInput).length ? { PAYLOAD_INPUT_JSON: JSON.stringify(payloadInput) } : {}),
       REPLAY_COUNT: String(replayCount),
     },
     stdio: ["ignore", "pipe", "pipe"],

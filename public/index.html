@@ -17,6 +17,8 @@
       }
       h2, .note, .row, #status { margin: 0; }
       .row { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+      .row > label { display: flex; align-items: center; gap: 6px; }
+      .row input, .row textarea { padding: 6px 8px; box-sizing: border-box; }
       button { padding: 8px 12px; cursor: pointer; }
       #log {
         white-space: pre-wrap;
@@ -33,6 +35,33 @@
       .header-row { display: flex; gap: 8px; align-items: center; }
       .header-row input { width: 260px; }
       .header-row button { padding: 6px 10px; }
+      #imagePreviewList {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+        gap: 8px;
+        width: 100%;
+        max-width: 780px;
+      }
+      .thumb {
+        border: 1px solid #e5e7eb;
+        border-radius: 8px;
+        overflow: hidden;
+        background: #fff;
+      }
+      .thumb img { width: 100%; height: 90px; object-fit: cover; display: block; }
+      .thumb .meta {
+        font-size: 12px;
+        color: #4b5563;
+        padding: 6px;
+        word-break: break-all;
+      }
+      @media (max-width: 768px) {
+        body { padding: 12px; }
+        .row { flex-direction: column; align-items: stretch; }
+        .row > label { width: 100%; flex-direction: column; align-items: stretch; }
+        .row input, .row textarea { width: 100% !important; min-width: 0 !important; }
+        button { width: 100%; }
+      }
     </style>
   </head>
   <body>
@@ -61,6 +90,13 @@
       <label>Real reCAPTCHA token (optional) <input id="validToken" style="min-width: 520px" placeholder="paste token here for replay tests" /></label>
     </div>
     <div class="row">
+      <label>Upload Images (for payload test) <input id="images" type="file" accept="image/*" multiple /></label>
+      <label>Image Field <input id="imageField" style="width: 180px" value="evidenceImages" /></label>
+    </div>
+    <div class="row">
+      <div id="imagePreviewList"></div>
+    </div>
+    <div class="row">
       <label>Quick Auth Header Key <input id="quickHeaderKey" style="width: 200px" value="Authorization" /></label>
       <label>Quick Auth Header Value <input id="quickHeaderValue" style="min-width: 420px" placeholder="Bearer xxxxx..." /></label>
     </div>
@@ -80,10 +116,14 @@
       const phoneEl = document.getElementById("phone");
       const replayCountEl = document.getElementById("replayCount");
       const validTokenEl = document.getElementById("validToken");
+      const imagesEl = document.getElementById("images");
+      const imageFieldEl = document.getElementById("imageField");
+      const imagePreviewListEl = document.getElementById("imagePreviewList");
       const quickHeaderKeyEl = document.getElementById("quickHeaderKey");
       const quickHeaderValueEl = document.getElementById("quickHeaderValue");
       const headersContainerEl = document.getElementById("headers");
       let busy = false;
+      let uploadedImages = [];
 
       function append(text) {
         logEl.textContent += text;
@@ -112,6 +152,85 @@
           "http://localhost:8787/api/run-tests",
         ];
         return [...new Set([manualRunner, sameOrigin, ...fallbacks].filter(Boolean))];
+      }
+
+      function formatBytes(size) {
+        if (!Number.isFinite(size) || size < 0) return "0 B";
+        if (size < 1024) return `${size} B`;
+        if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+        return `${(size / (1024 * 1024)).toFixed(2)} MB`;
+      }
+
+      function readImageFile(file) {
+        return new Promise((resolve, reject) => {
+          const fr = new FileReader();
+          fr.onerror = () => reject(new Error(`Cannot read file: ${file.name}`));
+          fr.onload = () => {
+            const dataUrl = typeof fr.result === "string" ? fr.result : "";
+            if (!dataUrl) {
+              reject(new Error(`Invalid image data: ${file.name}`));
+              return;
+            }
+            const img = new Image();
+            img.onload = () => {
+              resolve({
+                fileName: file.name,
+                mimeType: file.type || "image/*",
+                sizeBytes: file.size,
+                width: img.naturalWidth || null,
+                height: img.naturalHeight || null,
+                dataUrl,
+              });
+            };
+            img.onerror = () => {
+              resolve({
+                fileName: file.name,
+                mimeType: file.type || "image/*",
+                sizeBytes: file.size,
+                width: null,
+                height: null,
+                dataUrl,
+              });
+            };
+            img.src = dataUrl;
+          };
+          fr.readAsDataURL(file);
+        });
+      }
+
+      function renderImagePreview() {
+        imagePreviewListEl.innerHTML = "";
+        uploadedImages.forEach((item) => {
+          const box = document.createElement("div");
+          box.className = "thumb";
+          box.innerHTML = `
+            <img src="${escapeHtml(item.dataUrl)}" alt="${escapeHtml(item.fileName)}" />
+            <div class="meta">
+              <div><b>${escapeHtml(item.fileName)}</b></div>
+              <div>${escapeHtml(item.mimeType)} • ${escapeHtml(formatBytes(item.sizeBytes))}</div>
+              <div>${item.width ?? "—"}x${item.height ?? "—"}</div>
+            </div>
+          `;
+          imagePreviewListEl.appendChild(box);
+        });
+      }
+
+      async function handleImageChange() {
+        const files = [...(imagesEl.files || [])];
+        uploadedImages = [];
+        if (!files.length) {
+          renderImagePreview();
+          return;
+        }
+        statusEl.textContent = "Reading images...";
+        for (const file of files) {
+          // Keep only images to avoid accidental large/non-image payloads.
+          if (!file.type.startsWith("image/")) continue;
+          const parsed = await readImageFile(file);
+          uploadedImages.push(parsed);
+        }
+        renderImagePreview();
+        statusEl.textContent = "Idle";
       }
 
       async function postRunTests(payload) {
@@ -159,6 +278,7 @@
             replayCount: replayCountEl.value.trim(),
             validToken: validTokenEl.value,
             customHeaders: collectHeaders(),
+            payloadInput: buildPayloadInputFromForm(),
           };
           const { res, url } = await postRunTests(payload);
           append(`[runner] ${url}\n`);
@@ -219,6 +339,23 @@
         return out;
       }
 
+      function buildPayloadInputFromForm() {
+        const fieldName = imageFieldEl.value.trim() || "evidenceImages";
+        const images = uploadedImages.map((item) => ({
+          fileName: item.fileName,
+          mimeType: item.mimeType,
+          sizeBytes: item.sizeBytes,
+          width: item.width,
+          height: item.height,
+          url: item.dataUrl,
+        }));
+
+        if (!images.length) return {};
+        return {
+          [fieldName]: images,
+        };
+      }
+
       document.querySelectorAll("button[data-mode]").forEach((btn) => {
         btn.addEventListener("click", () => run({ mode: btn.dataset.mode }));
       });
@@ -231,6 +368,7 @@
       document.getElementById("addHeader").addEventListener("click", () => {
         headersContainerEl.appendChild(createHeaderRow());
       });
+      imagesEl.addEventListener("change", handleImageChange);
       headersContainerEl.appendChild(createHeaderRow("X-Test-Source", "captcha-ui"));
     </script>
   </body>
